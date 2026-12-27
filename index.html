@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>같이 공부 타이머</title>
+<meta name="claude:search" content="아이패드용 스터디윗미 공부 타이머. 기기에 저장한 짧은 영상을 골라 전체화면으로 반복 재생하면서 오늘 공부한 시간을 잰다.">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#000;color:#fff;font-family:-apple-system,"Apple SD Gothic Neo",sans-serif}
+#stage{position:fixed;inset:0;background:#10151f}
+video{width:100%;height:100%;object-fit:cover}
+video.fit{object-fit:contain}
+#empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:#aab6cc;line-height:1.7}
+#time{position:absolute;right:24px;top:calc(20px + env(safe-area-inset-top,0px));text-align:right;text-shadow:0 2px 10px #000}
+#clock{font-size:clamp(48px,9vw,104px);font-weight:200;font-variant-numeric:tabular-nums}
+#sub{font-size:16px}
+#bar{position:absolute;left:0;right:0;bottom:0;padding:16px 16px calc(16px + env(safe-area-inset-bottom,0px));display:flex;flex-wrap:wrap;gap:8px;justify-content:center;background:linear-gradient(transparent,#000c);transition:opacity .3s}
+button,label{font:inherit;color:#fff;background:#ffffff26;border:0;border-radius:12px;padding:12px 18px;cursor:pointer}
+#go{background:#ffd166;color:#1b1500;font-weight:700}
+.on{outline:2px solid #ffd166}
+#list{display:contents}
+.hide #bar{opacity:0;pointer-events:none}
+input{display:none}
+#panel{position:absolute;inset:0;overflow:auto;background:#10151ff5;padding:calc(20px + env(safe-area-inset-top,0px)) max(20px,calc(50% - 300px)) 40px}
+#panel[hidden]{display:none}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+summary{display:grid;grid-template-columns:1fr auto;gap:6px;padding:16px 0;border-top:1px solid #fff2;cursor:pointer}
+summary b{font-size:22px}
+summary small{color:#aab6cc}
+summary i{grid-column:1/-1;height:8px;background:#ffd166;border-radius:4px}
+#rows p{display:flex;justify-content:space-between;padding:8px 12px;color:#cfd8ea}
+</style>
+</head>
+<body>
+<div id="stage">
+<video id="v" loop muted playsinline></video>
+<div id="empty">‘영상 추가’를 눌러 녹화해 둔 5분 영상을 골라 주세요.<br>영상은 이 기기 밖으로 전송되지 않아요.</div>
+<div id="time"><div id="clock">00:00:00</div><div id="sub">오늘 공부한 시간</div></div>
+<div id="bar">
+<button id="go">공부 시작</button>
+<span id="list"></span>
+<label>영상 추가<input id="file" type="file" accept="video/*" multiple></label>
+<button id="del">이 영상 삭제</button>
+<button id="stat">월별 기록</button>
+<button id="fit">화면 맞춤</button>
+<button id="full">전체화면</button>
+<button id="reset">오늘 기록 초기화</button>
+</div>
+<div id="panel" hidden><header><h2>월별 공부 시간</h2><button id="close">닫기</button></header><div id="rows"></div></div>
+</div>
+<script>
+const $=id=>document.getElementById(id),v=$('v'),stage=$('stage');
+let log={},running=false,last=0,clips=[],cur=-1,url,db,idle,lock,armed;
+try{log=JSON.parse(localStorage.getItem('studyLog'))||{}}catch(e){}
+const day=()=>new Date().toLocaleDateString('sv');
+const save=()=>{try{localStorage.setItem('studyLog',JSON.stringify(log))}catch(e){}};
+function tick(){
+  const now=Date.now();
+  if(running){log[day()]=(log[day()]||0)+now-last;last=now;save()}
+  const s=Math.floor((log[day()]||0)/1000);
+  $('clock').textContent=[s/3600,s/60%60,s%60].map(n=>String(Math.floor(n)).padStart(2,'0')).join(':');
+}
+setInterval(tick,500);tick();
+async function awake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
+function poke(){stage.classList.remove('hide');clearTimeout(idle);if(running)idle=setTimeout(()=>stage.classList.add('hide'),4000)}
+stage.addEventListener('pointerdown',poke);
+$('go').onclick=()=>{
+  if(running){tick();running=false;v.pause();lock&&lock.release().catch(()=>{})}
+  else{running=true;last=Date.now();cur>=0&&v.play().catch(()=>{});awake()}
+  $('go').textContent=running?'잠깐 쉬기':'공부 시작';poke();
+};
+document.addEventListener('visibilitychange',()=>{tick();if(!document.hidden&&running){awake();cur>=0&&v.play().catch(()=>{})}});
+function show(i){
+  cur=i;if(url)URL.revokeObjectURL(url);
+  if(clips[i]){url=URL.createObjectURL(clips[i].blob);v.src=url;running?v.play().catch(()=>{}):v.load()}
+  else{v.removeAttribute('src');v.load()}
+  $('empty').hidden=!!clips[i];
+  $('list').replaceChildren(...clips.map((c,n)=>{
+    const b=document.createElement('button');b.textContent='영상 '+(n+1);if(n===i)b.className='on';b.onclick=()=>show(n);return b}));
+}
+const store=()=>db.transaction('c','readwrite').objectStore('c');
+try{
+  const open=indexedDB.open('study',1);
+  open.onupgradeneeded=()=>open.result.createObjectStore('c',{keyPath:'id'});
+  open.onsuccess=()=>{db=open.result;const r=store().getAll();r.onsuccess=()=>{clips=r.result.concat(clips);if(clips.length)show(0)}};
+}catch(e){}
+$('file').onchange=e=>{
+  const first=clips.length;
+  [...e.target.files].forEach((f,n)=>{
+    const c={id:Date.now()+n,blob:f};clips.push(c);
+    const fail=()=>$('sub').textContent='영상 저장 실패: 다음에 다시 골라 주세요';
+    try{store().put(c).onerror=fail}catch(x){fail()}
+  });
+  if(clips.length>first)show(first);
+  e.target.value='';
+};
+v.onerror=()=>{if(clips[cur]){$('empty').hidden=false;$('empty').textContent='이 영상은 재생할 수 없어요. MP4 또는 MOV 파일을 골라 주세요.'}};
+function confirmTap(btn,fn){
+  if(armed===btn){armed=null;btn.textContent=btn.dataset.t;fn();return}
+  armed=btn;btn.dataset.t=btn.textContent;btn.textContent='한 번 더 누르면 실행';
+  setTimeout(()=>{if(armed===btn){armed=null;btn.textContent=btn.dataset.t}},3000);
+}
+$('del').onclick=()=>clips[cur]&&confirmTap($('del'),()=>{try{store().delete(clips[cur].id)}catch(e){}clips.splice(cur,1);show(clips.length?0:-1)});
+$('reset').onclick=()=>confirmTap($('reset'),()=>{log[day()]=0;last=Date.now();save();tick()});
+v.muted=true;v.onvolumechange=()=>{if(!v.muted)v.muted=true};
+const fmt=ms=>{const m=Math.floor(ms/60000);return Math.floor(m/60)+'시간 '+m%60+'분'};
+$('stat').onclick=()=>{
+  tick();
+  const months={};
+  Object.keys(log).sort().reverse().forEach(d=>{if(log[d]>0)(months[d.slice(0,7)]=months[d.slice(0,7)]||[]).push(d)});
+  const sum=a=>a.reduce((t,d)=>t+log[d],0),max=Math.max(1,...Object.values(months).map(sum));
+  $('rows').innerHTML=Object.entries(months).map(([m,a])=>`<details><summary><span>${m.slice(0,4)}년 ${+m.slice(5)}월</span><b>${fmt(sum(a))}</b><small>${a.length}일 공부</small><i style="width:${sum(a)/max*100}%"></i></summary>${a.map(d=>`<p><span>${+d.slice(8)}일</span><span>${fmt(log[d])}</span></p>`).join('')}</details>`).join('')||'<p>아직 기록이 없어요. ‘공부 시작’을 누르면 쌓여요.</p>';
+  $('panel').hidden=false;
+};
+$('close').onclick=()=>$('panel').hidden=true;
+$('fit').onclick=()=>v.classList.toggle('fit');
+$('full').onclick=()=>{
+  if(document.fullscreenElement||document.webkitFullscreenElement){(document.exitFullscreen||document.webkitExitFullscreen).call(document);return}
+  const f=stage.requestFullscreen||stage.webkitRequestFullscreen;
+  const no=()=>$('sub').textContent='전체화면이 막혀 있어요. Safari에서 열어 주세요';
+  if(!f)return no();
+  const p=f.call(stage);p&&p.catch(no);
+};
+</script>
+</body>
+</html>
